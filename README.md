@@ -22,11 +22,11 @@
 
 
 ### Basic Manual
-1. Button 1 - Advances to the next picture
-1. Button 2 - Advances to a random picture
-1. Button 3 - Currently unused 
-1. Button 4 - Drop the wifi connection and attempt to reconnect. *Experimental*
-1. Button 5 - Rests the system, deleting all local images and attempts to redownload them
+1. Button A - Wakes up early, thus advancing to the next picture
+1. Button B - Advances to a random picture
+1. Button C - Display the current offset, img count, and local time for 20 seconds, then behave like a Button A press
+1. Button D - Wakes up early and forces a refresh, ignores is_night hours
+1. Button E - Rests the system, deleting all local images and attempts to redownload them, ignores is_night hours
 
 
 ### Testing on PC

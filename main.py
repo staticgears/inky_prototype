@@ -183,9 +183,6 @@ config = None # Release memory
 ##################
 # Initialisation #
 ##################
-# global image index skip, for button based fast forwarding and randomization
-g_idx_offset = 0
-
 def wifi_connect(disconnect):
     if not network.WLAN:
         print("Skipping WIFI code on PC")
@@ -237,12 +234,12 @@ def hardware_init():
 def log_warning(msg):
     """ Abstract warning logging incase we get fancier with LED incators, email, or unified logger """
     print(msg)
-    write_text(msg, error=False)
+    write_text(msg, inky_frame.YELLOW)
 
 def log_error(msg):
     """ Abstract error logging incase we get fancier with LED incators, email, or unified logger """
     print(msg)
-    write_text(msg, error=True)
+    write_text(msg, inky_frame.RED)
 
 #############################
 # File / Network Operations #
@@ -298,14 +295,14 @@ def delete_sd_files_with_filter(names_filter_set):
         if filename not in names_filter_set:
             delete_image(filename) 
 
-def write_text(msg, error, update=True):
+def write_text(msg, pen_colour, update=True):
     global g_graphics
     if g_graphics:
       WIDTH, HEIGHT = g_graphics.get_bounds()
       g_graphics.set_font("bitmap8")
       g_graphics.set_pen(inky_frame.WHITE)
       g_graphics.clear()
-      g_graphics.set_pen(inky_frame.RED if error else inky_frame.YELLOW)
+      g_graphics.set_pen(pen_colour)
       # g_graphics.measure_text(text, scale, spacing, fixed_width)
       g_graphics.text(msg, 10, 10, WIDTH-30, scale=3)
       if update:
@@ -330,7 +327,6 @@ def _display_jpeg(filename):
         g_graphics.set_pen(inky_frame.BLACK)
         g_graphics.clear()
 
-        # TODO in the example this was a singleton, but that seems unncessary
         j = jpegdec.JPEG(g_graphics)
         j.open_file(path)
         screen_w, screen_h = g_graphics.get_bounds()
@@ -345,8 +341,8 @@ def _display_jpeg(filename):
 
 def display_image_by_recency():
     """
-       Unlike display_image_by_time_rotation, this method attempt to find the most recently downloaded image and display it.
-       This lasts until the next time window's rotation at which time things will revert to display_image_by_time_rotation.
+       Unlike display_image_by_rotation, this method attempt to find the most recently downloaded image and display it.
+       This lasts until the next time window's rotation at which time things will revert to display_image_by_rotation.
        This is intended as a manual overrride to kind of say, look what I sent you.
     """
     filename = _get_most_recent_image_filename()
@@ -385,20 +381,17 @@ def get_night_and_epoc():
     monthly_minute_epoc += (day - 1)*24*60
     return (is_night, monthly_minute_epoc)
 
-def display_image_by_time_rotation(monthly_minute_epoc):
+def display_image_by_rotation(offset):
     """
-       The goal is to rotate an image based on teh hour, but avoid certain images only displaying during night time.
-       HOUR_LOWER_BOUND + HOUR_UPPER_BOUND configure the waking hours 0 -23 inclusive
-       In combinatio nwith an number of hours since the begining of the month, we module against hte number of aivlable images
+       The goal is to rotate an image based on the offset.
     """
-    global g_idx_offset
     sorted_paths = sorted(list_images())
     if len(sorted_paths) == 0:
-       log_warning("No images to display inside of display_image_by_time_rotation")
+       log_warning("No images to display inside of display_image_by_rotation")
        return
-    idx = ((monthly_minute_epoc // PERIOD_IN_MINUTES) + g_idx_offset) % len(sorted_paths)
+    idx = offset % len(sorted_paths)
     filename = sorted_paths[idx]
-    log_debug("display_image_by_time_rotation", f"filename = {filename}, idx={idx}, g_idx_offset={g_idx_offset}")
+    log_debug("display_image_by_rotation", f"filename = {filename}, idx={idx}")
     _display_jpeg(filename)
 
 def _resolve_redirect_url(base_url, location):
@@ -585,56 +578,114 @@ def cycle_all_leds(delay_in_seconds=0.3, blink=True):
     for btn in LED_BUTTONS:
         blink_led(btn, delay_in_seconds, times=1)
 
+def rtc_read_and_increment_short():
+    val = _rtc_read_short()
+    new_val = (val+1) % 255
+    _rtc_write_short(new_val)
+    return new_val
+
+def _rtc_read_short():
+    """Read the previously stored short from RTC memory."""
+    try:
+        mem = rtc.memory()
+        if len(mem) >= 3 and mem[0] == 0xAB:
+            return mem[1] | (mem[2] << 8)
+    except Exception:
+        pass
+    return 0
+
+def _rtc_write_short(value):
+    """Persist a short int to RTC memory."""
+    try:
+        value = value & 0xFFFF
+        rtc.memory(bytes([0xAB, value & 0xFF, (value >> 8) & 0xFF]))
+    except Exception as e:
+        print("RTC write failed: {}".format(e))
+
+def sleep_while_powered(period_in_minutes):
+    """Power off LED, then deep sleep. Buttons A/B wake via hardware."""
+    global g_bttn_event
+    duration_ms = int(period_in_minutes * 60 * 1000)
+    start_time = time.ticks_ms()
+    while time.ticks_diff(time.ticks_ms(), start_time) < duration_ms:
+        g_bttn_event = (
+            (BUTTON_A * inky_frame.button_a.raw())
+            | (BUTTON_B * inky_frame.button_b.raw())
+            | (BUTTON_C * inky_frame.button_c.raw())
+            | (BUTTON_D * inky_frame.button_d.raw())
+            | (BUTTON_E * inky_frame.button_e.raw())
+        )
+        if g_bttn_event != 0:
+            log_debug("sleep_for", "Wake from button push.")
+            return
+
+        # Short delay to avoid busy-waiting at 100% CPU
+        time.sleep(0.1)
+    return None
+
 #############
 # Main Loop #
 #############
 def main_loop():
-    global g_idx_offset, g_bttn_event
+    global g_bttn_event
     hardware_init()
     reset_all_leds()
     cycle_all_leds()
     blink_cnt=3
     while True:
         # On each loop reset these to prevent getting stuck on teh most recent
+        override_is_night = False
         refresh_json_map = True
-        use_display_by_time_rotation=True
+        use_display_by_rotation=True
         img_cnt = len(list_images())
-
+        offset = rtc_read_and_increment_short()
         # Step 1: Handle Button Events
         if g_bttn_event & BUTTON_A:
             # Increment to the next picture
             log_debug("main", "button A was pressed.")
             blink_led(inky_frame.button_a, times=blink_cnt)
-            g_idx_offset += 1
+            # Because we automatically increment the rtc_short, this button effectively just cuts short the current cycle
             refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
         elif g_bttn_event & BUTTON_B:
             # Increment a random next picture
             log_debug("main", "button B was pressed.")
             blink_led(inky_frame.button_b, times=blink_cnt)
+            current_idx = max(offset - 1, 0) % img_cnt #Need to subract 1 because we autoincrement, but avoid the -1 case
             max_img_idx = max(img_cnt - 1, 0)
-            g_idx_offset += random.randint(0, max_img_idx)
-            #g_idx_offset += random.randrange(img_cnt)
+            offset = random.randint(0, max_img_idx)
+            if (offset % img_cnt) == current_idx:
+                # We randomly selected the same index, try again once more. There are cases, like only having 1 index where this is unavoidable
+                offset = random.randint(0, max_img_idx)
+            _rtc_write_short(offset)
             refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
         elif g_bttn_event & BUTTON_C:
             log_debug("main", "button C was pressed.")
             blink_led(inky_frame.button_c, times=blink_cnt)
-            use_display_by_time_rotation=False
+            use_display_by_rotation=False
             refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
+            _, month, day, _, hours, minutes, seconds, _ = RTC().datetime()
+            hours = tz_adjust(month, day, hours, TZ_OFFSET)
+            msg = f"offset: {offset}, img_cnt: {img_cnt} local_time: [{hours}:{minutes}:{seconds}]"
+            write_text(msg, inky_frame.BLUE)
+            time.sleep(20)
         elif g_bttn_event & BUTTON_D:
             # Wakes up device from sleep and force a json_map_refresh
             log_debug("main", "button D was pressed.")
             blink_led(inky_frame.button_d, times=blink_cnt)
             refresh_json_map = True
+            override_is_night = True 
         elif g_bttn_event & BUTTON_E:
-            # Reset - delete images directory and attempt to redownload
+            # Reset - delete offset, images directory and attempt to redownload
             log_debug("main", "button E was pressed.")
             blink_led(inky_frame.button_e, times=blink_cnt)
-            g_idx_offset = 0
+            offset = 0
             delete_sd_files_with_filter(set())
+            _rtc_write_short(0)
             refresh_json_map = True
+            override_is_night = True 
 
-        is_night, monthly_minute_epoc = get_night_and_epoc()
-        if not is_night:
+        is_night, _ = get_night_and_epoc()
+        if override_is_night or (not is_night):
             # Step 2: Cleanup old images and add new ones
             if refresh_json_map:
                 json_body = load_json_body(JSON_MAP_URL)
@@ -644,13 +695,14 @@ def main_loop():
                     log_warning("Unable to download new pictures due to failure of load_json_body")
 
             # Step 3: Select which image to display
-            if use_display_by_time_rotation:
-                display_image_by_time_rotation(monthly_minute_epoc)
+            if use_display_by_rotation:
+                display_image_by_rotation(offset)
             else:
                 display_image_by_recency()
 
         # Step 4: Go to sleep
-        log_debug("main", f"Going to sleep now. is_night={is_night}, monthly_minute_epoc={monthly_minute_epoc}")
+        log_debug("main", f"Going to sleep now. is_night={is_night}")
+        #sleep_while_powered(PERIOD_IN_MINUTES)
         inky_frame.sleep_for(PERIOD_IN_MINUTES)
 
 if __name__ == "__main__":
