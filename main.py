@@ -171,6 +171,7 @@ WIFI_PASSWORD = config['wifi_password']
 JSON_MAP_URL = config['json_map_url'] 
 CHUNK_SIZE=int(config['chunk_size'])
 IMAGES_DIR = path_join(SD_MOUNT, config['images_dir'])
+STATE_FILE = path_join(SD_MOUNT, 'state.bin')
 PERIOD_IN_MINUTES = int(config['time_period_in_minutes'])
 HOUR_LOWER_BOUND=int(config['time_hour_lower_bound'])
 HOUR_UPPER_BOUND=int(config['time_hour_upper_bound'])
@@ -587,9 +588,10 @@ def rtc_read_and_increment_short():
 def _rtc_read_short():
     """Read the previously stored short from RTC memory."""
     try:
-        mem = rtc.memory()
-        if len(mem) >= 3 and mem[0] == 0xAB:
-            return mem[1] | (mem[2] << 8)
+        with open(STATE_FILE, "rb") as f:
+            data = f.read(3)
+        if len(data) == 3 and data[0] == 0xAB:
+            return data[1] | (data[2] << 8)
     except Exception:
         pass
     return 0
@@ -598,9 +600,10 @@ def _rtc_write_short(value):
     """Persist a short int to RTC memory."""
     try:
         value = value & 0xFFFF
-        rtc.memory(bytes([0xAB, value & 0xFF, (value >> 8) & 0xFF]))
+        with open(STATE_FILE, "wb") as f:
+            f.write(bytes([0xAB, value & 0xFF, (value >> 8) & 0xFF]))
     except Exception as e:
-        print("RTC write failed: {}".format(e))
+        log_error(f"RTC write failed: {e}")
 
 def sleep_while_powered(period_in_minutes):
     """Power off LED, then deep sleep. Buttons A/B wake via hardware."""
