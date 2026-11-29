@@ -634,7 +634,7 @@ def main_loop():
     blink_cnt=3
     while True:
         # On each loop reset these to prevent getting stuck on teh most recent
-        override_is_night = False
+        is_night = False # Normally set in the no button case of the else below
         refresh_json_map = True
         use_display_by_rotation=True
         img_cnt = len(list_images())
@@ -673,7 +673,6 @@ def main_loop():
             log_debug("main", "button D was pressed.")
             blink_led(inky_frame.button_d, times=blink_cnt)
             refresh_json_map = True
-            override_is_night = True 
         elif g_bttn_event & BUTTON_E:
             # Reset - delete offset, images directory and attempt to redownload
             log_debug("main", "button E was pressed.")
@@ -682,10 +681,11 @@ def main_loop():
             delete_sd_files_with_filter(set())
             _rtc_write_short(0)
             refresh_json_map = True
-            override_is_night = True 
+        else:
+            # No buttons were pressed
+            is_night, _ = get_night_and_epoc()
 
-        is_night, _ = get_night_and_epoc()
-        if override_is_night or (not is_night):
+        if not is_night:
             # Step 2: Cleanup old images and add new ones
             if refresh_json_map:
                 json_body = load_json_body(JSON_MAP_URL)

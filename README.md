@@ -25,8 +25,8 @@
 1. Button A - Wakes up early, thus advancing to the next picture
 1. Button B - Advances to a random picture
 1. Button C - Display the current offset, img count, and local time for 20 seconds, then behave like a Button A press
-1. Button D - Wakes up early and forces a refresh, ignores is_night hours
-1. Button E - Rests the system, deleting all local images and attempts to redownload them, ignores is_night hours
+1. Button D - Wakes up early and forces a refresh
+1. Button E - Rests the system, deleting all local images and attempts to redownload them
 
 
 ### Testing on PC
