@@ -173,9 +173,6 @@ CHUNK_SIZE=int(config['chunk_size'])
 IMAGES_DIR = path_join(SD_MOUNT, config['images_dir'])
 STATE_FILE = path_join(SD_MOUNT, 'state.bin')
 PERIOD_IN_MINUTES = int(config['time_period_in_minutes'])
-HOUR_LOWER_BOUND=int(config['time_hour_lower_bound'])
-HOUR_UPPER_BOUND=int(config['time_hour_upper_bound'])
-TZ_OFFSET=int(config.get('time_tz_offset', '-8'))
 LED_BUTTONS = [inky_frame.button_a, inky_frame.button_b, inky_frame.button_c, inky_frame.button_d, inky_frame.button_e]
 LED_BUSY = inky_frame.led_busy 
 LED_WIFI = inky_frame.led_wifi
@@ -219,16 +216,9 @@ def wifi_connect(disconnect):
         log_debug('wifi_connect', 'Connection successful!')
         inky_frame.set_time()
         log_debug("main", "Logging after ntp time sync.")
+        # Sync time
+        inky_frame.pcf_to_pico_rtc()
 
-def hardware_init():
-    makedirs(IMAGES_DIR)
-
-    # Connect to WiFi
-    wifi_connect(disconnect=False)
-
-    # Sync time
-    inky_frame.pcf_to_pico_rtc()
- 
 ###########
 # Logging #
 ###########
@@ -360,27 +350,6 @@ def tz_adjust(month, day, hour, tz_offset):
     if month in dst_months and not ((month == 3 and day < 14) or (month == 11 and day >= 7)):
         dst_adjusted_offset += 1
     return (hour + dst_adjusted_offset + 24) % 24
-
-def get_night_and_epoc():
-    monthly_minute_epoc = 0
-    year, month, day, _, hours, minutes, _, _ = RTC().datetime()
-    if year < 2023:
-       inky_frame.set_time()  # Sets both the Inky and Pico RTC
-       year, month, day,_, hours, minutes, _, _ = RTC().datetime()
-
-    hours = tz_adjust(month, day, hours, TZ_OFFSET)
-    is_night = False
-    if hours < HOUR_LOWER_BOUND:
-       monthly_minute_epoc = 0
-       is_night = True
-    elif hours > HOUR_UPPER_BOUND:
-       monthly_minute_epoc = HOUR_UPPER_BOUND*60
-       is_night = True
-    else:
-       monthly_minute_epoc = hours*60 + minutes
-
-    monthly_minute_epoc += (day - 1)*24*60
-    return (is_night, monthly_minute_epoc)
 
 def display_image_by_rotation(offset):
     """
@@ -605,107 +574,95 @@ def _rtc_write_short(value):
     except Exception as e:
         log_error(f"RTC write failed: {e}")
 
-def sleep_while_powered(period_in_minutes):
-    """Power off LED, then deep sleep. Buttons A/B wake via hardware."""
-    global g_bttn_event
-    duration_ms = int(period_in_minutes * 60 * 1000)
-    start_time = time.ticks_ms()
-    while time.ticks_diff(time.ticks_ms(), start_time) < duration_ms:
-        g_bttn_event = (
-            (BUTTON_A * inky_frame.button_a.raw())
-            | (BUTTON_B * inky_frame.button_b.raw())
-            | (BUTTON_C * inky_frame.button_c.raw())
-            | (BUTTON_D * inky_frame.button_d.raw())
-            | (BUTTON_E * inky_frame.button_e.raw())
-        )
-        if g_bttn_event != 0:
-            log_debug("sleep_for", "Wake from button push.")
-            return
-
-        # Short delay to avoid busy-waiting at 100% CPU
-        time.sleep(0.1)
-    return None
-
 #############
 # Main Loop #
 #############
 def main_loop():
     global g_bttn_event
-    hardware_init()
-    reset_all_leds()
-    cycle_all_leds()
+    try:
+        makedirs(IMAGES_DIR)
+        reset_all_leds()
+        cycle_all_leds()
+    except Exception as e:
+        log_error(f"RTC write failed: {e}")
+
     blink_cnt=3
     while True:
-        # On each loop reset these to prevent getting stuck on teh most recent
-        is_night = False # Normally set in the no button case of the else below
+        # On each loop reset these to prevent getting stuck on the most recent
         refresh_json_map = True
         use_display_by_rotation=True
         img_cnt = len(list_images())
         offset = rtc_read_and_increment_short()
-        # Step 1: Handle Button Events
-        if g_bttn_event & BUTTON_A:
-            # Increment to the next picture
-            log_debug("main", "button A was pressed.")
-            blink_led(inky_frame.button_a, times=blink_cnt)
-            # Because we automatically increment the rtc_short, this button effectively just cuts short the current cycle
-            refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
-        elif g_bttn_event & BUTTON_B:
-            # Increment a random next picture
-            log_debug("main", "button B was pressed.")
-            blink_led(inky_frame.button_b, times=blink_cnt)
-            current_idx = max(offset - 1, 0) % img_cnt #Need to subract 1 because we autoincrement, but avoid the -1 case
-            max_img_idx = max(img_cnt - 1, 0)
-            offset = random.randint(0, max_img_idx)
-            if (offset % img_cnt) == current_idx:
-                # We randomly selected the same index, try again once more. There are cases, like only having 1 index where this is unavoidable
+        try:
+            # Step 1: Handle Button Events
+            if g_bttn_event & BUTTON_A:
+                # Increment to the next picture
+                log_debug("main", "button A was pressed.")
+                blink_led(inky_frame.button_a, times=blink_cnt)
+                # Because we automatically increment the rtc_short, this button effectively just cuts short the current cycle
+                refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
+            elif g_bttn_event & BUTTON_B:
+                # Increment a random next picture
+                log_debug("main", "button B was pressed.")
+                blink_led(inky_frame.button_b, times=blink_cnt)
+                current_idx = max(offset - 1, 0) % img_cnt #Need to subract 1 because we autoincrement, but avoid the -1 case
+                max_img_idx = max(img_cnt - 1, 0)
                 offset = random.randint(0, max_img_idx)
-            _rtc_write_short(offset)
-            refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
-        elif g_bttn_event & BUTTON_C:
-            log_debug("main", "button C was pressed.")
-            blink_led(inky_frame.button_c, times=blink_cnt)
-            use_display_by_rotation=False
-            refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
-            _, month, day, _, hours, minutes, seconds, _ = RTC().datetime()
-            hours = tz_adjust(month, day, hours, TZ_OFFSET)
-            msg = f"offset: {offset}, img_cnt: {img_cnt} local_time: [{hours}:{minutes}:{seconds}]"
-            write_text(msg, inky_frame.BLUE)
-            time.sleep(20)
-        elif g_bttn_event & BUTTON_D:
-            # Wakes up device from sleep and force a json_map_refresh
-            log_debug("main", "button D was pressed.")
-            blink_led(inky_frame.button_d, times=blink_cnt)
-            refresh_json_map = True
-        elif g_bttn_event & BUTTON_E:
-            # Reset - delete offset, images directory and attempt to redownload
-            log_debug("main", "button E was pressed.")
-            blink_led(inky_frame.button_e, times=blink_cnt)
-            offset = 0
-            delete_sd_files_with_filter(set())
-            _rtc_write_short(0)
-            refresh_json_map = True
-        else:
-            # No buttons were pressed
-            is_night, _ = get_night_and_epoc()
+                if (offset % img_cnt) == current_idx:
+                    # We randomly selected the same index, try again once more. There are cases, like only having 1 index where this is unavoidable
+                    offset = random.randint(0, max_img_idx)
+                _rtc_write_short(offset)
+                refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
+            elif g_bttn_event & BUTTON_C:
+                log_debug("main", "button C was pressed.")
+                blink_led(inky_frame.button_c, times=blink_cnt)
+                use_display_by_rotation=False
+                refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
+                msg = f"offset: {offset}, img_cnt: {img_cnt}"
+                write_text(msg, inky_frame.BLUE)
+                time.sleep(20)
+            elif g_bttn_event & BUTTON_D:
+                # Wakes up device from sleep and force a json_map_refresh
+                log_debug("main", "button D was pressed.")
+                blink_led(inky_frame.button_d, times=blink_cnt)
+                refresh_json_map = True
+            elif g_bttn_event & BUTTON_E:
+                # Reset - delete offset, images directory and attempt to redownload
+                log_debug("main", "button E was pressed.")
+                blink_led(inky_frame.button_e, times=blink_cnt)
+                offset = 0
+                delete_sd_files_with_filter(set())
+                _rtc_write_short(0)
+                refresh_json_map = True
+            else:
+                # No buttons were pressed
+                pass
+        except Exception as e:
+            log_error(f"Step 1 Failed: {e}")
 
-        if not is_night:
-            # Step 2: Cleanup old images and add new ones
-            if refresh_json_map:
+        # Step 2: Cleanup old images and add new ones
+        if refresh_json_map:
+            try:
+                wifi_connect(False)
                 json_body = load_json_body(JSON_MAP_URL)
                 if json_body:
                     process_json_body(json_body)
                 else:
                     log_warning("Unable to download new pictures due to failure of load_json_body")
+            except Exception as e:
+                log_error(f"Step 2 Failed: {e}")
 
-            # Step 3: Select which image to display
+        # Step 3: Select which image to display
+        try:
             if use_display_by_rotation:
                 display_image_by_rotation(offset)
             else:
                 display_image_by_recency()
+        except Exception as e:
+            log_error(f"Step 3 Failed: {e}")
 
         # Step 4: Go to sleep
-        log_debug("main", f"Going to sleep now. is_night={is_night}")
-        #sleep_while_powered(PERIOD_IN_MINUTES)
+        log_debug("main", f"Going to sleep now.")
         inky_frame.sleep_for(PERIOD_IN_MINUTES)
 
 if __name__ == "__main__":
