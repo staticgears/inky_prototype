@@ -589,9 +589,9 @@ def main_loop():
     blink_cnt=3
     while True:
         # On each loop reset these to prevent getting stuck on the most recent
-        refresh_json_map = True
         use_display_by_rotation=True
         img_cnt = len(list_images())
+        refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
         offset = rtc_read_and_increment_short()
         try:
             # Step 1: Handle Button Events
@@ -600,7 +600,6 @@ def main_loop():
                 log_debug("main", "button A was pressed.")
                 blink_led(inky_frame.button_a, times=blink_cnt)
                 # Because we automatically increment the rtc_short, this button effectively just cuts short the current cycle
-                refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
             elif g_bttn_event & BUTTON_B:
                 # Increment a random next picture
                 log_debug("main", "button B was pressed.")
@@ -612,12 +611,10 @@ def main_loop():
                     # We randomly selected the same index, try again once more. There are cases, like only having 1 index where this is unavoidable
                     offset = random.randint(0, max_img_idx)
                 _rtc_write_short(offset)
-                refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
             elif g_bttn_event & BUTTON_C:
                 log_debug("main", "button C was pressed.")
                 blink_led(inky_frame.button_c, times=blink_cnt)
                 use_display_by_rotation=False
-                refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
                 msg = f"offset: {offset}, img_cnt: {img_cnt}"
                 write_text(msg, inky_frame.BLUE)
                 time.sleep(20)
