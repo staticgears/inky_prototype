@@ -30,9 +30,8 @@ def _log_critical(msg):
         To avoid log files growing without bounds it overwrites with only the last error for now.
     """
     log_filepath = "sd/critical.log"
-    data = f"CRITICAL :: {msg}\n")
     with open(log_filepath, 'w', encoding='utf-8') as file:
-        file.write(data)
+        file.write(f"CRITICAL :: {msg}\n")
 
 def log_debug(ctxt, msg):
     global DEBUG
