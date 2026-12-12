@@ -25,6 +25,15 @@ from machine import RTC
 # Default to on just incase we haven't read the config yet
 DEBUG=1
 
+def _log_critical(msg):
+    """ Critical error logging that writs only this message to a file as a last ditch means of recording what happened.
+        To avoid log files growing without bounds it overwrites with only the last error for now.
+    """
+    log_filepath = "sd/critical.log"
+    data = f"CRITICAL :: {msg}\n")
+    with open(log_filepath, 'w', encoding='utf-8') as file:
+        file.write(data)
+
 def log_debug(ctxt, msg):
     global DEBUG
     if DEBUG:
@@ -229,8 +238,12 @@ def log_warning(msg):
 
 def log_error(msg):
     """ Abstract error logging incase we get fancier with LED incators, email, or unified logger """
-    print(msg)
-    write_text(msg, inky_frame.RED)
+    try:
+        print(msg)
+        write_text(msg, inky_frame.RED)
+    except:
+        pass
+    _log_critical(msg)
 
 #############################
 # File / Network Operations #
@@ -327,6 +340,7 @@ def _display_jpeg(filename):
         g_graphics.update()
         log_debug("_display_jpeg", "Successfully loaded image.")
     except Exception as e:
+        gc.collect()
         log_error(f"CRITICAL :: An error occurred displaying image: {e}")
         delete_image(filename)
 
