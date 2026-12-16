@@ -312,7 +312,7 @@ def write_text(msg, pen_colour, update=True):
       
 j = None 
 def _display_jpeg(filename):
-    global g_graphicsi, j
+    global g_graphics, j
     if not g_graphics:
         return
     path = _get_image_path(filename)
