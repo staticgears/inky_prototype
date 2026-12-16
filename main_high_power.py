@@ -323,7 +323,6 @@ def _display_jpeg(filename):
     
     try:
         gc.collect()
-        screen_w, screen_h = g_graphics.get_bounds()
         # Choose a colour and uncomment these lines to choose a background colour
         # Colour options: BLACK, WHITE, GREEN, BLUE, RED, YELLOW, ORANGE, TAUPE
         g_graphics.set_pen(inky_frame.BLACK)
@@ -335,6 +334,7 @@ def _display_jpeg(filename):
         x_offset = max(0, (screen_w - j.get_width()) // 2)
         y_offset = max(0, (screen_h - j.get_height()) // 2)
         j.decode(x_offset, y_offset, jpegdec.JPEG_SCALE_FULL)
+        gc.collect()
         g_graphics.update()
         log_debug("_display_jpeg", "Successfully loaded image.")
     except Exception as e:
