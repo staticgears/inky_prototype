@@ -1,4 +1,5 @@
 import inky_frame
+import micropython
 
 BUTTON_A = 1
 BUTTON_B = 2
@@ -320,7 +321,7 @@ def _display_jpeg(filename):
     if not file_exists(path):
         log_warning(f"Now image found, may resolve itself in a few minutes, {path}...")
         return
-    
+    micropython.kbd_intr(-1)
     try:
         gc.collect()
         # Choose a colour and uncomment these lines to choose a background colour
@@ -337,10 +338,15 @@ def _display_jpeg(filename):
         gc.collect()
         g_graphics.update()
         log_debug("_display_jpeg", "Successfully loaded image.")
+    except KeyboardInterrupt:
+        gc.collect()
     except Exception as e:
         gc.collect()
         log_error(f"CRITICAL :: An error occurred displaying image: {e}")
         delete_image(filename)
+    finally:
+        # Always re-enable Ctrl+C (ASCII 3) so you can still break into the REPL later
+        micropython.kbd_intr(3)
 
 def display_image_by_recency():
     """
