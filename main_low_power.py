@@ -25,6 +25,14 @@ from machine import RTC
 # Default to on just incase we haven't read the config yet
 DEBUG=1
 
+def _log_critical(msg):
+    """ Critical error logging that writs only this message to a file as a
+        To avoid log files growing without bounds it overwrites with only the last error for now.
+    """
+    log_filepath = "sd/critical.log"
+    with open(log_filepath, 'w', encoding='utf-8') as file:
+        file.write(f"CRITICAL :: {msg}\n")
+
 def log_debug(ctxt, msg):
     global DEBUG
     if DEBUG:
@@ -171,10 +179,8 @@ WIFI_PASSWORD = config['wifi_password']
 JSON_MAP_URL = config['json_map_url'] 
 CHUNK_SIZE=int(config['chunk_size'])
 IMAGES_DIR = path_join(SD_MOUNT, config['images_dir'])
+STATE_FILE = path_join(SD_MOUNT, 'state.bin')
 PERIOD_IN_MINUTES = int(config['time_period_in_minutes'])
-HOUR_LOWER_BOUND=int(config['time_hour_lower_bound'])
-HOUR_UPPER_BOUND=int(config['time_hour_upper_bound'])
-TZ_OFFSET=int(config.get('time_tz_offset', '-8'))
 LED_BUTTONS = [inky_frame.button_a, inky_frame.button_b, inky_frame.button_c, inky_frame.button_d, inky_frame.button_e]
 LED_BUSY = inky_frame.led_busy 
 LED_WIFI = inky_frame.led_wifi
@@ -183,8 +189,17 @@ config = None # Release memory
 ##################
 # Initialisation #
 ##################
-# global image index skip, for button based fast forwarding and randomization
-g_idx_offset = 0
+def wifi_disconnect():
+    if not network.WLAN:
+        print("Skipping WIFI code on PC")
+        return
+    try:
+        wlan.disconnect()
+        time.sleep(0.5)
+    except Exception as e:
+        log_warning(f"Failure to disconnect from wifi, Reason: {e}")
+    finally:
+        wlan.active(False)
 
 def wifi_connect(disconnect):
     if not network.WLAN:
@@ -197,7 +212,6 @@ def wifi_connect(disconnect):
         try:
             wlan.disconnect()
             time.sleep(0.5)
-            return
         except Exception as e:
             log_warning(f"Failure to disconnect from wifi, Reason: {e}")
         finally:
@@ -221,34 +235,25 @@ def wifi_connect(disconnect):
     else:
         log_debug('wifi_connect', 'Connection successful!')
         inky_frame.set_time()
-        log_debug("main", "Logging after ntp time sync.")
+        # Sync time
+        inky_frame.pcf_to_pico_rtc()
 
-def hardware_init():
-    makedirs(IMAGES_DIR)
-
-    year, month, day, _, hours, minutes, _, _ = RTC().datetime()
-    if year < 2023:
-       # Connect to WiFi
-       wifi_connect(disconnect=False)
-       inky_frame.set_time()  # Sets both the Inky and Pico RTC
-       # Sync time
-       inky_frame.pcf_to_pico_rtc()
-       return True
-    else:
-       return False
- 
 ###########
 # Logging #
 ###########
 def log_warning(msg):
     """ Abstract warning logging incase we get fancier with LED incators, email, or unified logger """
     print(msg)
-    write_text(msg, error=False)
+    write_text(msg, inky_frame.YELLOW)
 
 def log_error(msg):
     """ Abstract error logging incase we get fancier with LED incators, email, or unified logger """
-    print(msg)
-    write_text(msg, error=True)
+    try:
+        print(msg)
+        write_text(msg, inky_frame.RED)
+    except:
+        pass
+    _log_critical(msg)
 
 #############################
 # File / Network Operations #
@@ -304,14 +309,14 @@ def delete_sd_files_with_filter(names_filter_set):
         if filename not in names_filter_set:
             delete_image(filename) 
 
-def write_text(msg, error, update=True):
+def write_text(msg, pen_colour, update=True):
     global g_graphics
     if g_graphics:
       WIDTH, HEIGHT = g_graphics.get_bounds()
       g_graphics.set_font("bitmap8")
       g_graphics.set_pen(inky_frame.WHITE)
       g_graphics.clear()
-      g_graphics.set_pen(inky_frame.RED if error else inky_frame.YELLOW)
+      g_graphics.set_pen(pen_colour)
       # g_graphics.measure_text(text, scale, spacing, fixed_width)
       g_graphics.text(msg, 10, 10, WIDTH-30, scale=3)
       if update:
@@ -330,29 +335,29 @@ def _display_jpeg(filename):
     
     try:
         gc.collect()
-        screen_w, screen_h = g_graphics.get_bounds()
         # Choose a colour and uncomment these lines to choose a background colour
         # Colour options: BLACK, WHITE, GREEN, BLUE, RED, YELLOW, ORANGE, TAUPE
         g_graphics.set_pen(inky_frame.BLACK)
         g_graphics.clear()
 
-        # TODO in the example this was a singleton, but that seems unncessary
         j = jpegdec.JPEG(g_graphics)
         j.open_file(path)
         screen_w, screen_h = g_graphics.get_bounds()
         x_offset = max(0, (screen_w - j.get_width()) // 2)
         y_offset = max(0, (screen_h - j.get_height()) // 2)
         j.decode(x_offset, y_offset, jpegdec.JPEG_SCALE_FULL)
+        gc.collect()
         g_graphics.update()
         log_debug("_display_jpeg", "Successfully loaded image.")
     except Exception as e:
+        gc.collect()
         log_error(f"CRITICAL :: An error occurred displaying image: {e}")
         delete_image(filename)
 
 def display_image_by_recency():
     """
-       Unlike display_image_by_time_rotation, this method attempt to find the most recently downloaded image and display it.
-       This lasts until the next time window's rotation at which time things will revert to display_image_by_time_rotation.
+       Unlike display_image_by_rotation, this method attempt to find the most recently downloaded image and display it.
+       This lasts until the next time window's rotation at which time things will revert to display_image_by_rotation.
        This is intended as a manual overrride to kind of say, look what I sent you.
     """
     filename = _get_most_recent_image_filename()
@@ -363,48 +368,17 @@ def display_image_by_recency():
        log_warning("No images to display inside of display_image_by_recency")
        return
 
-def tz_adjust(month, day, hour, tz_offset):
-    dst_adjusted_offset = tz_offset
-    dst_months = {3, 4, 5, 6, 7, 8, 9, 10, 11}
-    if month in dst_months and not ((month == 3 and day < 14) or (month == 11 and day >= 7)):
-        dst_adjusted_offset += 1
-    return (hour + dst_adjusted_offset + 24) % 24
-
-def get_night_and_epoc():
-    monthly_minute_epoc = 0
-    year, month, day, _, hours, minutes, _, _ = RTC().datetime()
-    if year < 2023:
-       inky_frame.set_time()  # Sets both the Inky and Pico RTC
-       year, month, day,_, hours, minutes, _, _ = RTC().datetime()
-
-    hours = tz_adjust(month, day, hours, TZ_OFFSET)
-    is_night = False
-    if hours < HOUR_LOWER_BOUND:
-       monthly_minute_epoc = 0
-       is_night = True
-    elif hours > HOUR_UPPER_BOUND:
-       monthly_minute_epoc = HOUR_UPPER_BOUND*60
-       is_night = True
-    else:
-       monthly_minute_epoc = hours*60 + minutes
-
-    monthly_minute_epoc += (day - 1)*24*60
-    return (is_night, monthly_minute_epoc)
-
-def display_image_by_time_rotation(monthly_minute_epoc):
+def display_image_by_rotation(offset):
     """
-       The goal is to rotate an image based on teh hour, but avoid certain images only displaying during night time.
-       HOUR_LOWER_BOUND + HOUR_UPPER_BOUND configure the waking hours 0 -23 inclusive
-       In combinatio nwith an number of hours since the begining of the month, we module against hte number of aivlable images
+       The goal is to rotate an image based on the offset.
     """
-    global g_idx_offset
     sorted_paths = sorted(list_images())
     if len(sorted_paths) == 0:
-       log_warning("No images to display inside of display_image_by_time_rotation")
+       log_warning("No images to display inside of display_image_by_rotation")
        return
-    idx = ((monthly_minute_epoc // PERIOD_IN_MINUTES) + g_idx_offset) % len(sorted_paths)
+    idx = offset % len(sorted_paths)
     filename = sorted_paths[idx]
-    log_debug("display_image_by_time_rotation", f"filename = {filename}, idx={idx}, g_idx_offset={g_idx_offset}")
+    log_debug("display_image_by_rotation", f"filename = {filename}, idx={idx}")
     _display_jpeg(filename)
 
 def _resolve_redirect_url(base_url, location):
@@ -591,77 +565,119 @@ def cycle_all_leds(delay_in_seconds=0.3, blink=True):
     for btn in LED_BUTTONS:
         blink_led(btn, delay_in_seconds, times=1)
 
+def rtc_read_and_increment_short():
+    val = _rtc_read_short()
+    new_val = (val+1) % 255
+    _rtc_write_short(new_val)
+    return new_val
+
+def _rtc_read_short():
+    """Read the previously stored short from RTC memory."""
+    try:
+        with open(STATE_FILE, "rb") as f:
+            data = f.read(3)
+        if len(data) == 3 and data[0] == 0xAB:
+            return data[1] | (data[2] << 8)
+    except Exception:
+        pass
+    return 0
+
+def _rtc_write_short(value):
+    """Persist a short int to RTC memory."""
+    try:
+        value = value & 0xFFFF
+        with open(STATE_FILE, "wb") as f:
+            f.write(bytes([0xAB, value & 0xFF, (value >> 8) & 0xFF]))
+    except Exception as e:
+        log_error(f"RTC write failed: {e}")
+
 #############
 # Main Loop #
 #############
 def main_loop():
-    global g_idx_offset, g_bttn_event
-    wifi_connected=hardware_init()
-    reset_all_leds()
-    cycle_all_leds()
+    global g_bttn_event
+    try:
+        makedirs(IMAGES_DIR)
+        reset_all_leds()
+        cycle_all_leds()
+    except Exception as e:
+        log_error(f"RTC write failed: {e}")
+
     blink_cnt=3
     while True:
-        # On each loop reset these to prevent getting stuck on teh most recent
-        refresh_json_map = True
-        use_display_by_time_rotation=True
+        # On each loop reset these to prevent getting stuck on the most recent
+        use_display_by_rotation=True
         img_cnt = len(list_images())
+        refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
+        offset = rtc_read_and_increment_short()
+        try:
+            # Step 1: Handle Button Events
+            if g_bttn_event & BUTTON_A:
+                # Increment to the next picture
+                log_debug("main", "button A was pressed.")
+                blink_led(inky_frame.button_a, times=blink_cnt)
+                # Because we automatically increment the rtc_short, this button effectively just cuts short the current cycle
+            elif g_bttn_event & BUTTON_B:
+                # Increment a random next picture
+                log_debug("main", "button B was pressed.")
+                blink_led(inky_frame.button_b, times=blink_cnt)
+                current_idx = max(offset - 1, 0) % img_cnt #Need to subract 1 because we autoincrement, but avoid the -1 case
+                max_img_idx = max(img_cnt - 1, 0)
+                offset = random.randint(0, max_img_idx)
+                if (offset % img_cnt) == current_idx:
+                    # We randomly selected the same index, try again once more. There are cases, like only having 1 index where this is unavoidable
+                    offset = random.randint(0, max_img_idx)
+                _rtc_write_short(offset)
+            elif g_bttn_event & BUTTON_C:
+                log_debug("main", "button C was pressed.")
+                blink_led(inky_frame.button_c, times=blink_cnt)
+                use_display_by_rotation=False
+                msg = f"offset: {offset}, img_cnt: {img_cnt}"
+                write_text(msg, inky_frame.BLUE)
+                time.sleep(20)
+            elif g_bttn_event & BUTTON_D:
+                # Wakes up device from sleep and force a json_map_refresh
+                log_debug("main", "button D was pressed.")
+                blink_led(inky_frame.button_d, times=blink_cnt)
+                refresh_json_map = True
+            elif g_bttn_event & BUTTON_E:
+                # Reset - delete offset, images directory and attempt to redownload
+                log_debug("main", "button E was pressed.")
+                blink_led(inky_frame.button_e, times=blink_cnt)
+                offset = 0
+                delete_sd_files_with_filter(set())
+                _rtc_write_short(0)
+                refresh_json_map = True
+            else:
+                # No buttons were pressed
+                pass
+        except Exception as e:
+            log_error(f"Step 1 Failed: {e}")
 
-        # Step 1: Handle Button Events
-        if g_bttn_event & BUTTON_A:
-            # Increment to the next picture
-            log_debug("main", "button A was pressed.")
-            blink_led(inky_frame.button_a, times=blink_cnt)
-            g_idx_offset += 1
-            refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
-        elif g_bttn_event & BUTTON_B:
-            # Increment a random next picture
-            log_debug("main", "button B was pressed.")
-            blink_led(inky_frame.button_b, times=blink_cnt)
-            max_img_idx = max(img_cnt - 1, 0)
-            g_idx_offset += random.randint(0, max_img_idx)
-            #g_idx_offset += random.randrange(img_cnt)
-            refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
-        elif g_bttn_event & BUTTON_C:
-            log_debug("main", "button C was pressed.")
-            blink_led(inky_frame.button_c, times=blink_cnt)
-            use_display_by_time_rotation=False
-            refresh_json_map = (img_cnt == 0) # Only refresh if we have no images
-        elif g_bttn_event & BUTTON_D:
-            # Wakes up device from sleep and force a json_map_refresh
-            log_debug("main", "button D was pressed.")
-            blink_led(inky_frame.button_d, times=blink_cnt)
-            refresh_json_map = True
-        elif g_bttn_event & BUTTON_E:
-            # Reset - delete images directory and attempt to redownload
-            log_debug("main", "button E was pressed.")
-            blink_led(inky_frame.button_e, times=blink_cnt)
-            g_idx_offset = 0
-            delete_sd_files_with_filter(set())
-            refresh_json_map = True
-
-        is_night, monthly_minute_epoc = get_night_and_epoc()
-        if not is_night:
-            if not wifi_connected:
-                wifi_connect(disconnect=False)
-
-            # Step 2: Cleanup old images and add new ones
-            if refresh_json_map:
+        # Step 2: Cleanup old images and add new ones
+        if refresh_json_map:
+            try:
+                wifi_connect(False)
                 json_body = load_json_body(JSON_MAP_URL)
                 if json_body:
                     process_json_body(json_body)
                 else:
                     log_warning("Unable to download new pictures due to failure of load_json_body")
+            except Exception as e:
+                log_error(f"Step 2 Failed: {e}")
 
-            # Step 3: Select which image to display
-            if use_display_by_time_rotation:
-                display_image_by_time_rotation(monthly_minute_epoc)
+        # Step 3: Select which image to display
+        try:
+            if use_display_by_rotation:
+                display_image_by_rotation(offset)
             else:
                 display_image_by_recency()
+        except Exception as e:
+            log_error(f"Step 3 Failed: {e}")
 
         # Step 4: Go to sleep
-        wifi_connected = False
-        wifi_connect(disconnect=True)
-        log_debug("main", f"Going to sleep now. is_night={is_night}, monthly_minute_epoc={monthly_minute_epoc}")
+        wifi_disconnect()
+        log_debug("main", f"Going to sleep now.")
         inky_frame.sleep_for(PERIOD_IN_MINUTES)
 
 if __name__ == "__main__":
